@@ -920,8 +920,12 @@ def render_images(ttf):
     y = (size - cap_px) / 2 - f.getmetrics()[0] + cap_px
     d.text((x, y), "K", font=f, fill="white")
     d.text((x + wk, y), "SF", font=f, fill=LOGO_COLOR)
+    # centre horizontally on the ink (text widths include sidebearings)
+    l, t, r, b = img.getbbox()
+    out = Image.new("RGB", (size, size), "black")
+    out.paste(img.crop((l, t, r, b)), ((size - (r - l)) // 2, t))
     logo = os.path.join(ROOT, "ksf.png")
-    img.save(logo)
+    out.save(logo)
     return [specimen, logo]
 
 
