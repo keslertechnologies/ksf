@@ -2,11 +2,13 @@
 """
 Build KSF — Keslers Sans Font.
 
-A heavy geometric, caps-only display face derived from the Keslers logo
+A geometric, capitals-only display face derived from the Keslers logo
 lettering (keslers-k-logo, KTU, KUI): flat horizontal terminals, heavy
 strokes, a detached chevron K, round-bottomed U -- with a double-struck
 (blackboard bold) treatment: main stems are hollow, rounds carry a crescent
-inline, and E is drawn as a stemless, Xi-like stack of three bars.
+inline, and E is drawn as a stemless, Xi-like stack of three bars. Art Deco
+proportions: a high waist, a low A bar, a splayed M, a crossed W. Lowercase
+a-z are the same capitals redrawn at a light weight (LIGHT).
 
 Every glyph is constructed from geometric primitives (rectangles,
 parallelograms, ellipses) combined with boolean path ops, so the font is
@@ -46,8 +48,19 @@ OS = 12            # overshoot for round shapes
 K_SLOPE = 0.63     # dx/dy of K chevron arms (measured from the logo)
 K_GAP = 40         # gap between K stem and chevron (logo K has a gap)
 MID = CAP / 2
+WAIST = 430       # Art Deco high waist: E F H crossbars sit well above centre
+BOWL = 400        # ...B P R bowls join a little lower so their counters stay open
+A_BAR = 80        # ...and A's bar sits low
 SW = 55            # width of the double-struck slit
 T = (V - SW) / 2   # line weight either side of the slit
+BOLD = dict(V=V, H=H, D=D, SW=SW)
+LIGHT = dict(V=110, H=98, D=122, SW=40)   # lowercase: the same capitals, drawn light
+
+
+def set_weight(V, H, D, SW):
+    """Every glyph reads its stroke weights from these globals when it is drawn."""
+    g = globals()
+    g.update(V=V, H=H, D=D, SW=SW, T=(V - SW) / 2)
 ASC, DESC = 900, -250
 
 BIG = 5000
@@ -110,7 +123,8 @@ def clipcap(p, lo=0, hi=CAP):
     return X(p, R(-BIG, lo, BIG, hi))
 
 
-def ring(cx, cy, rx, ry, v=V, h=H):
+def ring(cx, cy, rx, ry, v=None, h=None):
+    v, h = V if v is None else v, H if h is None else h
     return SUB(E(cx, cy, rx, ry), E(cx, cy, rx - v, ry - h))
 
 
@@ -123,15 +137,17 @@ def bowl(x0, y0, x1, y1, rx=None):
     return U(R(x0, y0, cx, y1), E(cx, y0 + ry, rx, ry))
 
 
-def bowl_glyph(x0, y0, x1, y1, rx=None, v=V, h=H, hb=None):
+def bowl_glyph(x0, y0, x1, y1, rx=None, v=None, h=None, hb=None):
     """Outer bowl minus its counter (stadium-ended counter)."""
+    v, h = V if v is None else v, H if h is None else h
     hb = h if hb is None else hb
     return SUB(bowl(x0, y0, x1, y1, rx), bowl(x0 + v, y0 + hb, x1 - v, y1 - h))
 
 
 # ---------------------------------------------------- double-struck slits
-def vslit(x0, y0=0, y1=CAP, w=V):
+def vslit(x0, y0=0, y1=CAP, w=None):
     """Hollow out a vertical stem occupying x0..x0+w, y0..y1."""
+    w = V if w is None else w
     return R(x0 + T, y0 + T, x0 + w - T, y1 - T)
 
 
@@ -153,6 +169,25 @@ def crescent(cx, cy, rx, ry, side=-1):
     return SUB(a, b)
 
 
+def inset_polyline(pts, d):
+    """Offset an open polyline perpendicular by d (positive = to the right of
+    travel), mitring the corners and extending both ends well past the cap."""
+    def line(p0, p1):
+        (x0, y0), (x1, y1) = p0, p1
+        L = math.hypot(x1 - x0, y1 - y0)
+        nx, ny = (y1 - y0) / L * d, -(x1 - x0) / L * d
+        return (x0 + nx, y0 + ny), (x1 - x0, y1 - y0)
+    segs = [line(pts[i], pts[i + 1]) for i in range(len(pts) - 1)]
+    out = [(segs[0][0][0] - segs[0][1][0], segs[0][0][1] - segs[0][1][1])]
+    for (pa, va), (pb, vb) in zip(segs, segs[1:]):
+        den = va[0] * vb[1] - va[1] * vb[0]
+        t = ((pb[0] - pa[0]) * vb[1] - (pb[1] - pa[1]) * vb[0]) / den
+        out.append((pa[0] + va[0] * t, pa[1] + va[1] * t))
+    pl, vl = segs[-1]
+    out.append((pl[0] + 2 * vl[0], pl[1] + 2 * vl[1]))
+    return out
+
+
 def mirror_x(p, w):
     return transform(p, (-1, 0, 0, 1, w, 0))
 
@@ -168,12 +203,14 @@ def transform(p, m):
 
 
 # ----------------------------------------------------------------- glyphs
-G = {}  # name -> (unicode list, path, shape_width, lsb, rsb)
+G = {}    # name -> (unicode list, path, shape_width, lsb, rsb)
+FNS = {}  # name -> (unicode list, draw function, shape_width, lsb, rsb); width may be callable
 
 
 def glyph(name, uni, w, lsb=55, rsb=55):
     def deco(fn):
-        G[name] = (uni, fn(), w, lsb, rsb)
+        FNS[name] = (uni, fn, w, lsb, rsb)
+        G[name] = (uni, fn(), w() if callable(w) else w, lsb, rsb)
         return fn
     return deco
 
@@ -181,17 +218,19 @@ def glyph(name, uni, w, lsb=55, rsb=55):
 # -- A
 @glyph("A", [0x41], 690, 15, 15)
 def _():
-    hull = P((0, 0), (270, CAP), (420, CAP), (690, 0))
-    l = P((0, 0), (D, 0), (270 + D, CAP), (270, CAP))
-    r = P((690 - D, 0), (690, 0), (420, CAP), (420 - D, CAP))
-    bar = X(R(0, 150, 690, 150 + H * 0.9), hull)
-    return SUB(X(clipcap(U(l, r, bar)), hull), dslit(690 - D, 0, 420 - D, CAP, D, hi=CAP - 150))
+    a0, a1 = 305, 385   # narrow flat apex
+    hull = P((0, 0), (a0, CAP), (a1, CAP), (690, 0))
+    l = P((0, 0), (D, 0), (a0 + D, CAP), (a0, CAP))
+    r = P((690 - D, 0), (690, 0), (a1, CAP), (a1 - D, CAP))
+    bar = X(R(0, A_BAR, 690, A_BAR + H * 0.9), hull)
+    return SUB(X(clipcap(U(l, r, bar)), hull),
+               dslit(690 - D, 0, a1 - D, CAP, D, hi=CAP - 200))
 
 
 # -- B
 @glyph("B", [0x42], 590, 55, 40)
 def _():
-    top_y0, bot_y1 = 290, 430
+    top_y0, bot_y1 = BOWL - 55, BOWL + 55
     outer = U(R(0, 0, V, CAP), bowl(0, top_y0, 550, CAP), bowl(0, 0, 590, bot_y1))
     return SUB(outer,
                bowl(V, bot_y1 - 4, 550 - V, CAP - H),
@@ -217,17 +256,15 @@ def _():
 def _():
     # Xi-style E: no stem, three bars, shorter middle bar lined up on the left
     hm = H * 0.92
-    return U(R(0, CAP - H, 540, CAP), R(0, MID - hm / 2, 440, MID + hm / 2), R(0, 0, 540, H))
+    return U(R(0, CAP - H, 540, CAP), R(0, WAIST - hm / 2, 440, WAIST + hm / 2), R(0, 0, 540, H))
 
 
 # -- F
 @glyph("F", [0x46], 480, 55, 25)
 def _():
     hm = H * 0.92
-    return U(R(0, 0, V, CAP), R(0, CAP - H, 480, CAP),
-             R(0, MID - hm / 2 - 20, 440, MID + hm / 2 - 20)) if False else SUB(
-        U(R(0, 0, V, CAP), R(0, CAP - H, 480, CAP), R(0, MID - hm / 2 - 20, 440, MID + hm / 2 - 20)),
-        vslit(0))
+    return SUB(U(R(0, 0, V, CAP), R(0, CAP - H, 480, CAP), R(0, WAIST - hm / 2, 440, WAIST + hm / 2)),
+               vslit(0))
 
 
 # -- G
@@ -244,7 +281,7 @@ def _():
 @glyph("H", [0x48], 610)
 def _():
     hm = H * 0.92
-    return SUB(U(R(0, 0, V, CAP), R(610 - V, 0, 610, CAP), R(0, MID - hm / 2, 610, MID + hm / 2)),
+    return SUB(U(R(0, 0, V, CAP), R(610 - V, 0, 610, CAP), R(0, WAIST - hm / 2, 610, WAIST + hm / 2)),
                vslit(0), vslit(610 - V))
 
 
@@ -269,7 +306,7 @@ def _():
 
 
 # -- K  (detached chevron, straight from the logo)
-@glyph("K", [0x4B], V + K_GAP + D + K_SLOPE * MID, 55, 15)
+@glyph("K", [0x4B], lambda: V + K_GAP + D + K_SLOPE * MID, 55, 15)
 def _():
     vx = V + K_GAP
     dx = K_SLOPE * MID
@@ -287,9 +324,9 @@ def _():
 # -- M
 @glyph("M", [0x4D], 800)
 def _():
-    w, c = 800, 400
-    l = P((0, CAP), (D, CAP), (c + D / 2, 0), (c - D / 2, 0))
-    r = P((w - D, CAP), (w, CAP), (c + D / 2, 0), (c - D / 2, 0))
+    w, c, vy = 800, 400, 270   # vertex stops short of the baseline
+    l = P((0, CAP), (D, CAP), (c + D / 2, vy), (c - D / 2, vy))
+    r = P((w - D, CAP), (w, CAP), (c + D / 2, vy), (c - D / 2, vy))
     return SUB(clipcap(U(R(0, 0, V, CAP), R(w - V, 0, w, CAP), l, r)), vslit(0), vslit(w - V))
 
 
@@ -310,26 +347,28 @@ def _():
 # -- P
 @glyph("P", [0x50], 580, 55, 30)
 def _():
-    return SUB(U(R(0, 0, V, CAP), bowl_glyph(0, 260, 580, CAP, hb=H * 0.92)), vslit(0))
+    return SUB(U(R(0, 0, V, CAP), bowl_glyph(0, BOWL - 70, 580, CAP, hb=H * 0.92)), vslit(0))
 
 
 # -- Q
 @glyph("Q", [0x51], 760, 40, 30)
 def _():
     o = ring(380, MID, 380, MID + OS)
-    tail = P((430, 250), (610, 250), (790, -70), (610, -70))
+    tail = P((430, 250), (430 + D, 250), (610 + D, -70), (610, -70))
     return SUB(U(o, tail), crescent(380, MID, 380, MID + OS))
 
 
 # -- R
 @glyph("R", [0x52], 610, 55, 20)
 def _():
-    leg = P((250, 300), (250 + D, 300), (610, 0), (610 - D, 0))
-    return SUB(clipcap(U(R(0, 0, V, CAP), bowl_glyph(0, 260, 580, CAP, hb=H * 0.92), leg)), vslit(0))
+    j = BOWL - 30
+    leg = P((250, j), (250 + D, j), (610, 0), (610 - D, 0))
+    return SUB(clipcap(U(R(0, 0, V, CAP), bowl_glyph(0, BOWL - 70, 580, CAP, hb=H * 0.92), leg)), vslit(0))
 
 
 # -- S
-def s_shape(w=560, top_w=530, m=MID + 10, h=H, cut=45):
+def s_shape(w=560, top_w=530, m=MID + 10, h=None, cut=45):
+    h = H if h is None else h
     cx = w / 2
     yt0, yb1 = m - h / 2, m + h / 2          # spine band
     cu = (yt0 + CAP + OS) / 2                # upper ring centre
@@ -374,28 +413,44 @@ def _():
 
 
 # -- W
-@glyph("W", [0x57], 980, 15, 15)
+W_V, W_OFF, W_BOT = 680, 270, 250   # crossed (Deco) W: two interlaced Vs
+
+
+@glyph("W", [0x57], W_V + W_OFF, 15, 15)
 def _():
-    d = 172
-    s1 = P((0, CAP), (d, CAP), (205 + d, 0), (205, 0))
-    s2 = P((205, 0), (205 + d, 0), (395 + d, CAP), (395, CAP))
-    s3 = P((980 - 205, 0), (980 - 205 - d, 0), (980 - 395 - d, CAP), (980 - 395, CAP))
-    s4 = P((980, CAP), (980 - d, CAP), (980 - 205 - d, 0), (980 - 205, 0))
-    return SUB(clipcap(U(s1, s2, s3, s4)), dslit(205, 0, 0, CAP, d), dslit(980 - 205 - d, 0, 980 - 395 - d, CAP, d))
+    W_D = D - 20
+
+    def vee(x0):
+        l = P((x0, CAP), (x0 + W_D, CAP), (x0 + W_BOT + W_D, 0), (x0 + W_BOT, 0))
+        r = mirror_x(l, 2 * x0 + W_V)
+        hull = P((x0, CAP), (x0 + W_V, CAP), (x0 + W_V - W_BOT, 0), (x0 + W_BOT, 0))
+        return X(clipcap(U(l, r)), hull)
+    # the second V's left stroke carries the inline and passes over the first V
+    return SUB(U(vee(0), vee(W_OFF)),
+               dslit(W_BOT, 0, 0, CAP, W_D, lo=150),
+               dslit(W_OFF + W_BOT, 0, W_OFF, CAP, W_D, lo=150))
 
 
 # -- X
 @glyph("X", [0x58], 660, 15, 15)
 def _():
-    a = P((0, CAP), (D + 10, CAP), (660, 0), (660 - D - 10, 0))
-    b = P((660 - D - 10, CAP), (660, CAP), (D + 10, 0), (0, 0))
-    return SUB(clipcap(U(a, b)), dslit(660 - D - 10, 0, 0, CAP, D + 10))
+    # original corners, but the strokes bend to cross high, at the Y's fork
+    w, dw, cross = 660, D + 10, 400
+    cx = w / 2 - dw / 2                              # left edge of the strokes at the crossing
+    tl = P((0, CAP), (dw, CAP), (cx + dw, cross), (cx, cross))
+    br = P((cx, cross), (cx + dw, cross), (w, 0), (w - dw, 0))
+    tr, bl = mirror_x(tl, w), mirror_x(br, w)
+    # the inline follows the bent stroke that falls left to right, mitred at the bend
+    left = inset_polyline([(0, CAP), (cx, cross), (w - dw, 0)], -T)
+    right = inset_polyline([(dw, CAP), (cx + dw, cross), (w, 0)], T)
+    slit = clipcap(P(*left, *reversed(right)), T, CAP - T)
+    return SUB(clipcap(U(tl, br, tr, bl)), slit)
 
 
 # -- Y
 @glyph("Y", [0x59], 670, 15, 15)
 def _():
-    c, j = 335, 300
+    c, j = 335, 400   # high fork, in step with the waist
     l = P((0, CAP), (D, CAP), (c + V / 2, j), (c - V / 2, j))
     r = P((670 - D, CAP), (670, CAP), (c + V / 2, j), (c - V / 2, j))
     return SUB(clipcap(U(l, r, R(c - V / 2, 0, c + V / 2, j + 40))), vslit(c - V / 2, 0, j + 20))
@@ -404,7 +459,7 @@ def _():
 # -- Z
 @glyph("Z", [0x5A], 570, 30, 30)
 def _():
-    dw = 235
+    dw = D * 235 / 180
     d = P((550 - dw, CAP - H), (550, CAP - H), (dw, H), (0, H))
     return SUB(U(R(15, CAP - H, 550, CAP), R(0, 0, 570, H), d), dslit(0, H, 550 - dw, CAP - H, dw, H, CAP - H))
 
@@ -689,6 +744,15 @@ def _():
 
 
 # ------------------------------------------------------------------ build
+# --------------------------------------------------------------- lowercase
+# a–z are the capitals redrawn at the light weight: same shapes, height and widths.
+set_weight(**LIGHT)
+for _cap in "ABCDEFGHIJKLMNOPQRSTUVWXYZ":
+    _uni, _fn, _w, _lsb, _rsb = FNS[_cap]
+    G[_cap.lower()] = ([ord(_cap.lower())], _fn(), _w() if callable(_w) else _w, _lsb, _rsb)
+set_weight(**BOLD)
+
+
 def glyph_order():
     return [".notdef"] + list(G.keys())
 
@@ -725,9 +789,6 @@ def build(path_out, cff):
     for name, (uni, *_rest) in G.items():
         for u in uni:
             cmap[u] = name
-    # caps-only: lowercase a–z map onto the capitals
-    for c in range(ord("a"), ord("z") + 1):
-        cmap[c] = chr(c).upper()
     fb.setupCharacterMap(cmap)
 
     shapes = {".notdef": notdef()}
@@ -773,8 +834,8 @@ def build(path_out, cff):
         "psName": "KSF-Regular",
         "manufacturer": "Kesler Technologies",
         "designer": "Christian 'CJ' Kesler",
-        "description": "Keslers Sans Font: heavy geometric double-struck capitals "
-                       "from the Keslers logo lettering.",
+        "description": "Keslers Sans Font: geometric double-struck Art Deco capitals "
+                       "from the Keslers logo lettering; uppercase heavy, lowercase light.",
         "vendorURL": "https://gitlab.com/keslers",
         "designerURL": "https://gitlab.com/keslers",
         "licenseDescription": LICENSE,
@@ -796,21 +857,27 @@ def build(path_out, cff):
 
 
 KERN_FEA = """
-@DIAG_L = [A];
-@DIAG_R = [V W Y];
-@ROUND  = [C G O Q];
+@A      = [A a];
+@L      = [L l];
+@P      = [P p];
+@F      = [F f];
+@T      = [T t];
+@DIAG_R = [V W Y v w y];
+@ROUND  = [C G O Q c g o q];
+@TOPEN  = [T V W Y P F t v w y p f];
+@TVWY   = [T V W Y t v w y];
 feature kern {
-    pos A [T] -60;  pos [T] A -60;
-    pos A @DIAG_R -55;  pos @DIAG_R A -55;
-    pos L [T V W Y] -70;
-    pos [P] A -45;
-    pos [F] A -35;
-    pos [T] @ROUND -20; pos @ROUND [T] -20;
-    pos A @ROUND -15; pos @ROUND A -15;
-    pos [V W Y] @ROUND -20; pos @ROUND [V W Y] -20;
-    pos [T V W Y P F] [period comma] -70;
-    pos [period comma] [T V W Y] -70;
-    pos L quoteright -60;
+    pos @A @T -60;  pos @T @A -60;
+    pos @A @DIAG_R -55;  pos @DIAG_R @A -55;
+    pos @L @TVWY -70;
+    pos @P @A -45;
+    pos @F @A -35;
+    pos @T @ROUND -20; pos @ROUND @T -20;
+    pos @A @ROUND -15; pos @ROUND @A -15;
+    pos @DIAG_R @ROUND -20; pos @ROUND @DIAG_R -20;
+    pos @TOPEN [period comma] -70;
+    pos [period comma] @TVWY -70;
+    pos @L quoteright -60;
 } kern;
 """
 
@@ -828,9 +895,9 @@ def render_images(ttf):
         return []
 
     lines = [("KESLER TECHNOLOGIES", 104), ("ABCDEFGHIJKLM", 110), ("NOPQRSTUVWXYZ", 110),
-             ("0123456789", 110), (".,:;!?'\"-\u2013\u2014_/\\()[]+=<>#%$*&@", 90),
-             ("THE QUICK BROWN FOX JUMPS OVER", 80), ("THE LAZY DOG 2026", 80)]
-    img = Image.new("RGB", (1700, 1150), "black")
+             ("abcdefghijklm", 110), ("nopqrstuvwxyz", 110), ("0123456789", 110), (".,:;!?'\"-\u2013\u2014_/\\()[]+=<>#%$*&@", 90),
+             ("The Quick Brown Fox Jumps Over", 80), ("the Lazy Dog 2026", 80)]
+    img = Image.new("RGB", (1700, 1450), "black")
     d = ImageDraw.Draw(img)
     y = 30
     for text, size in lines:

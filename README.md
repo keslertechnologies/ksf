@@ -12,7 +12,7 @@ A heavy, geometric, double-struck display typeface drawn from the Keslers logo l
 
 ![KSF specimen](https://gitlab.com/keslers/ksf/-/raw/main/documentation/specimen.png)
 
-- Capitals only: lowercase input renders as capitals
+- Two weights of the same capitals: uppercase is heavy, lowercase is a light version of the same shapes at the same height and width
 - Hollow double-struck stems, crescent inlines on rounds, and a stemless Ξ-style E
 - A–Z, 0–9, and common punctuation and symbols
 - OTF, TTF, and WOFF2
